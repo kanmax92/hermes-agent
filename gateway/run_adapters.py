@@ -1157,7 +1157,9 @@ class GatewayAdapterLifecycleMixin(GatewaySecondaryReconnectMixin):
         with _profile_runtime_scope(profile_home, hydrate_secrets=False):
             profile_runtime_cfg = _load_gateway_config()
             from hermes_cli.plugins import discover_plugins, get_plugin_manager
-            discover_plugins()
+            # Off the loop: this home's plugins are read and imported, each on a loader thread the caller only
+            # waits for. What reads them (re-wire, hooks, config) follows here, in this order, once it is done.
+            await asyncio.to_thread(discover_plugins)
             self._subscribe_plugin_rewire(get_plugin_manager(), profile_name, profile_home)
             # This profile's `hooks:` block: start() registered before any profile scope existed.
             self._register_config_hooks(
@@ -1166,7 +1168,7 @@ class GatewayAdapterLifecycleMixin(GatewaySecondaryReconnectMixin):
             # A rescan never swaps a served profile's config for the env-only fallback of an unreadable
             # YAML: it raises, and the profile keeps the last good one (run_platform_reconcile).
             rescan = profile_name in (getattr(self, "_profile_configs", None) or {})
-            profile_cfg = load_platform_config_strict() if rescan else load_gateway_config()
+            profile_cfg = await asyncio.to_thread(load_platform_config_strict if rescan else load_gateway_config)
             violation = _own_policy_open_startup_violation(profile_cfg)
         self._snapshot_profile_busy_modes(profile_name, profile_runtime_cfg)
         if violation:

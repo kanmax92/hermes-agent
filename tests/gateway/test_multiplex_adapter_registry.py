@@ -339,6 +339,30 @@ class TestSecondaryProfileFatalRecovery:
         assert runner._profile_adapters["reviewer"][Platform.DISCORD] is replacement
 
     @pytest.mark.asyncio
+    async def test_an_added_profiles_plugins_load_while_the_loop_serves_others(self, monkeypatch):
+        """An agent created while others work: loading its plugins waits off the loop, and the re-wire
+        subscription, the config hooks and the platform config still come after it, in that order."""
+        import gateway.config
+
+        runner, order = _secondary_recovery_runner(), []
+        _install_secondary_reconnect_context(monkeypatch, runner, _SecondaryRecoveryAdapter())
+        _stub_secondary_start(monkeypatch, runner)
+        loop, others_served = asyncio.get_running_loop(), threading.Event()
+        load_config = gateway.config.load_gateway_config
+
+        def discover():
+            loop.call_soon_threadsafe(others_served.set)
+            order.append("plugins" if others_served.wait(5) else "plugins, the loop standing still")
+
+        monkeypatch.setattr("hermes_cli.plugins.discover_plugins", discover)
+        monkeypatch.setattr(runner, "_subscribe_plugin_rewire", lambda *a: order.append("re-wire"))
+        monkeypatch.setattr(runner, "_register_config_hooks", lambda *a, **k: order.append("hooks"))
+        monkeypatch.setattr("gateway.config.load_gateway_config", lambda *a, **k: order.append("config") or load_config(*a, **k))
+
+        assert await runner._start_one_profile_adapters("reviewer", Path("/profiles/reviewer"), {}) == 1
+        assert order[:4] == ["plugins", "re-wire", "hooks", "config"]
+
+    @pytest.mark.asyncio
     async def test_secondary_initial_connect_syncs_voice_mode_state(self, monkeypatch):
         """#84872: a secondary bot gets its persisted /voice state at INITIAL
         connect, not only on reconnect."""
